@@ -539,6 +539,12 @@ async def test_scheduled_override_cannot_replace_stored_authority(monkeypatch, t
         seen.append(kwargs)
         yield 'data: {"delta":"done"}\n\n'
         yield 'data: [DONE]\n\n'
+    # _run_agent_loop waits on the foreground quiet gate; leftover chat-stream
+    # / interactive marks from earlier tests would hang this forever (max_wait=0).
+    monkeypatch.setattr(
+        "src.interactive_gate.wait_for_interactive_quiet",
+        AsyncMock(return_value=False),
+    )
     monkeypatch.setattr(agent_loop, "stream_agent_loop", fake_stream)
     task = SimpleNamespace(prompt="Transcribe /workspace/input/a.wav", task_type="llm", action=None,
                            owner="alice", name="test", max_steps=1)

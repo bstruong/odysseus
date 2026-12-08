@@ -385,6 +385,7 @@ jobs:
           PYTEST_COLLECTION_EXPORT: ${{ runner.temp }}/pytest-collection.json
         run: |
           python -m pytest -q -rs --durations=25 --shard "$PYTEST_SHARD" \
+            --timeout=60 --timeout-method=thread \
             --junitxml="$RUNNER_TEMP/pytest-report.xml" \
             -o junit_duration_report=total
 

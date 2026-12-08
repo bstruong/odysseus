@@ -312,6 +312,45 @@ def _isolated_effects_store(_effects_store_root):
 
 
 @pytest.fixture(autouse=True)
+def _reset_foreground_activity_between_tests():
+    """Drop leaked interactive-gate / chat-stream marks between tests.
+
+    ``TaskScheduler._run_agent_loop`` awaits ``wait_for_interactive_quiet``,
+    which blocks forever (BACKGROUND_TASK_MAX_WAIT_SECONDS=0) while
+    ``_active_streams`` or agent runs look busy. A prior test that leaves
+    either set makes later scheduler tests hang the shard.
+    """
+    def _clear():
+        try:
+            from src import interactive_gate as ig
+            ig._ACTIVE_REQUESTS = 0
+            ig._LAST_ACTIVITY = 0.0
+            ig._LAST_BROWSER_ACTIVITY = 0.0
+            ig._COND = None
+            ig._COND_LOOP = None
+        except Exception:
+            pass
+        try:
+            from routes import chat_routes
+            chat_routes._active_streams.clear()
+        except Exception:
+            pass
+        try:
+            from src import agent_runs
+            runs = getattr(agent_runs, "_RUNS", None)
+            if isinstance(runs, dict):
+                runs.clear()
+        except Exception:
+            pass
+
+    _clear()
+    try:
+        yield
+    finally:
+        _clear()
+
+
+@pytest.fixture(autouse=True)
 def _no_leaked_module_stubs():
     """Fail the test that leaves a bare ``src.*``/``core.*`` stub behind.
 
