@@ -1465,26 +1465,12 @@ def _stream_set(session_id: str, **fields) -> None:
 
 
 def _claim_preparing_stream(
-    session_id: str,
-    *,
-    query: str,
-    mode: str,
-    is_research: bool = False,
+    session_id: str, *, query: str, mode: str, is_research: bool = False,
 ) -> None:
-    """Mark a session streaming before slow chat prep returns SSE headers.
-
-    The browser registers its local stream entry at send time and the
-    stale-local watchdog unlocks the composer when /stream_status is not
-    ``streaming`` for 15s. Compaction/web prep can block for well over that
-    before StreamingResponse starts, so claim here first.
-    """
+    """Mark streaming before slow prep so the stale-local watchdog stays armed."""
     _active_streams[session_id] = {
-        "status": "streaming",
-        "partial": "",
-        "query": query,
-        "is_research": is_research,
-        "mode": mode,
-        "phase": "preparing",
+        "status": "streaming", "partial": "", "query": query,
+        "is_research": is_research, "mode": mode, "phase": "preparing",
     }
 
 
@@ -3196,62 +3182,62 @@ def setup_chat_routes(
         # the session's provider credentials. History shaping below and the
         # compact runtime both reuse this exact object, so the turn neither
         # probes twice nor mixes the legacy untyped lookup into it.
-        #
-        # Claim streaming BEFORE this prep: web search + compaction can take
-        # tens of seconds with no SSE bytes yet, and the client stale-local
-        # watchdog treats a missing server stream as a dead connection.
+        # Claim before prep so stale-local watchdog sees streaming during compaction.
         _claim_preparing_stream(
-            session,
-            query=message,
-            mode=chat_mode or "chat",
+            session, query=message, mode=chat_mode or "chat",
             is_research=bool(do_research),
         )
         _compact_context_resolution = None
-        try:
-            if _compact_preview_turn:
-                from src.agent_runtime.context_resolution import resolve_effective_context
+        if _compact_preview_turn:
+            from src.agent_runtime.context_resolution import resolve_effective_context
+            try:
                 _compact_context_resolution = await resolve_effective_context(
                     sess.endpoint_url, sess.model, headers=sess.headers,
                     client_runtime_context=client_runtime_context,
                 )
+            except BaseException:
+                _release_preparing_stream(session)
+                raise
 
-            # Build shared context (stream path uses enhanced_message for context preface)
-            ctx = await build_chat_context(
-                sess, request, chat_handler, chat_processor,
-                message=message,
-                session_id=session,
-                selected_notes_context=selected_notes_context,
-                selected_notes_untrusted=selected_notes_untrusted,
-                context_notes=context_notes_meta,
-                preset_id=preset_id,
-                att_ids=att_ids,
-                use_web=use_web,
-                use_rag=use_rag,
-                time_filter=time_filter,
-                incognito=incognito,
-                no_memory=no_memory,
-                search_context=search_context,
-                compare_mode=compare_mode,
-                webhook_manager=webhook_manager,
-                use_enhanced_message=True,
-                # Skills index only ships when the model can actually call
-                # manage_skills (agent mode). In plain chat or incognito the
-                # index would be useless / unwanted noise.
-                agent_mode=(chat_mode == "agent"),
-                allow_tool_preprocessing=allow_tool_preprocessing,
-                defer_context_shaping=foreground_policy.enabled,
-                continuation_context_message=(
-                    pending_tool_approval.continuation_query
-                    if exact_tool_approval
-                    and pending_tool_approval
-                    and pending_tool_approval.continuation_query
-                    else None
-                ),
-                persist_user_message=not tool_approval_continuation and not is_internal_tool_request(request),
-                context_resolution=_compact_context_resolution,
-                interaction_mode=chat_mode,
-                auto_escalated=auto_escalated,
-            )
+        # Build shared context (stream path uses enhanced_message for context preface)
+        _chat_ctx_coro = build_chat_context(
+            sess, request, chat_handler, chat_processor,
+            message=message,
+            session_id=session,
+            selected_notes_context=selected_notes_context,
+            selected_notes_untrusted=selected_notes_untrusted,
+            context_notes=context_notes_meta,
+            preset_id=preset_id,
+            att_ids=att_ids,
+            use_web=use_web,
+            use_rag=use_rag,
+            time_filter=time_filter,
+            incognito=incognito,
+            no_memory=no_memory,
+            search_context=search_context,
+            compare_mode=compare_mode,
+            webhook_manager=webhook_manager,
+            use_enhanced_message=True,
+            # Skills index only ships when the model can actually call
+            # manage_skills (agent mode). In plain chat or incognito the
+            # index would be useless / unwanted noise.
+            agent_mode=(chat_mode == "agent"),
+            allow_tool_preprocessing=allow_tool_preprocessing,
+            defer_context_shaping=foreground_policy.enabled,
+            continuation_context_message=(
+                pending_tool_approval.continuation_query
+                if exact_tool_approval
+                and pending_tool_approval
+                and pending_tool_approval.continuation_query
+                else None
+            ),
+            persist_user_message=not tool_approval_continuation and not is_internal_tool_request(request),
+            context_resolution=_compact_context_resolution,
+            interaction_mode=chat_mode,
+            auto_escalated=auto_escalated,
+        )
+        try:
+            ctx = await _chat_ctx_coro
         except BaseException:
             _release_preparing_stream(session)
             raise
@@ -4084,14 +4070,10 @@ def setup_chat_routes(
             research_sources = None
             web_sources = ctx.web_sources
 
-            # Take ownership from the prep-time claim (or create one if prep
-            # skipped the helper). phase=running means cleanup belongs here.
+            # Take ownership of the prep-time claim (phase=running).
             _active_streams[session] = {
-                "status": "streaming",
-                "partial": "",
-                "query": message,
-                "is_research": effective_do_research,
-                "mode": _effective_mode,
+                "status": "streaming", "partial": "", "query": message,
+                "is_research": effective_do_research, "mode": _effective_mode,
                 "phase": "running",
             }
             if not tool_approval_continuation:
