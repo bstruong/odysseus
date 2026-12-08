@@ -95,6 +95,31 @@ def test_context_error_parser_reads_parenthesized_vllm_counts():
     assert details.input_tokens == 37184
 
 
+def test_context_error_parser_reads_llamacpp_available_context_size():
+    details = parse_context_error(
+        "jarvis.jarvis.svc.cluster.local returned HTTP 400: "
+        "request (17377 tokens) exceeds the available context size "
+        "(16384 tokens), try increasing it"
+    )
+
+    assert details is not None
+    assert details.context_limit == 16384
+    assert details.input_tokens == 17377
+
+
+def test_llamacpp_input_only_overflow_recovers_with_provider_default_output():
+    plan = plan_context_recovery(
+        "request (17377 tokens) exceeds the available context size (16384 tokens)",
+        0,
+        [{"role": "user", "content": "work"}],
+    )
+
+    assert plan is not None
+    assert plan.max_tokens == 1024
+    assert plan.context_limit == 16384
+    assert plan.observed_input_tokens == 17377
+
+
 def test_context_error_parser_reads_vllm_is_only_limit_wording():
     details = parse_context_error(
         "You passed 30721 input tokens and requested 2048 output tokens. "
