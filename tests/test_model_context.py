@@ -6,7 +6,12 @@ import types
 import pytest
 
 import src.model_context as model_context
-from src.model_context import is_local_endpoint, estimate_tokens, _lookup_known
+from src.model_context import (
+    is_local_endpoint,
+    estimate_tokens,
+    _lookup_known,
+    _model_ctx_from_entry,
+)
 
 
 class _Column:
@@ -102,6 +107,43 @@ class TestIsLocalEndpoint:
 
     def test_malformed_url(self):
         assert is_local_endpoint("not-a-url") is False
+
+    def test_k8s_cluster_local_dns_is_local(self):
+        assert is_local_endpoint(
+            "http://jarvis.jarvis.svc.cluster.local:8080/v1/chat/completions"
+        ) is True
+
+
+class TestModelCtxFromEntry:
+    def test_prefers_meta_n_ctx_over_train_context_length(self):
+        assert _model_ctx_from_entry({
+            "id": "gemma4-4b",
+            "context_length": 131072,
+            "meta": {"n_ctx": 16384, "n_ctx_train": 131072},
+        }) == 16384
+
+    def test_reads_unloaded_router_preset_ctx_size_from_status_args(self):
+        assert _model_ctx_from_entry({
+            "id": "gemma4-12b",
+            "context_length": 131072,
+            "meta": None,
+            "status": {
+                "value": "unloaded",
+                "args": [
+                    "/app/llama-server",
+                    "--ctx-size",
+                    "16384",
+                    "--model",
+                    "/models/gemma-4-12b-it-q4_k_m.gguf",
+                ],
+            },
+        }) == 16384
+
+    def test_falls_back_to_top_level_context_length(self):
+        assert _model_ctx_from_entry({
+            "id": "owl-alpha",
+            "context_length": 1048576,
+        }) == 1048576
 
 
 class TestEstimateTokens:

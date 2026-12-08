@@ -17,6 +17,7 @@ import httpx
 logger = logging.getLogger(__name__)
 
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0", "::1", "host.docker.internal"}
+_CLUSTER_LOCAL_SUFFIXES = (".svc.cluster.local", ".cluster.local")
 _PRIVATE_NETWORKS = (
     ipaddress.ip_network("10.0.0.0/8"),
     ipaddress.ip_network("172.16.0.0/12"),
@@ -87,6 +88,12 @@ def _configured_endpoint_kind(url: str) -> Optional[str]:
         return None
 
 
+def _is_cluster_local_host(host: str) -> bool:
+    """True for in-cluster DNS (e.g. jarvis.jarvis.svc.cluster.local)."""
+    name = (host or "").lower().rstrip(".")
+    return any(name.endswith(suffix) for suffix in _CLUSTER_LOCAL_SUFFIXES)
+
+
 def is_local_endpoint(url: str) -> bool:
     """Check if URL points to a local/private/tailscale address."""
     kind = _configured_endpoint_kind(url)
@@ -96,7 +103,12 @@ def is_local_endpoint(url: str) -> bool:
         return True
     try:
         host = urlparse(url).hostname or ""
-        return host in _LOCAL_HOSTS or _is_private_ip_literal(host) or _in_tailscale_range(host)
+        return (
+            host in _LOCAL_HOSTS
+            or _is_private_ip_literal(host)
+            or _in_tailscale_range(host)
+            or _is_cluster_local_host(host)
+        )
     except Exception:
         return False
 
@@ -337,14 +349,48 @@ def _lookup_known(model: str) -> Optional[int]:
     return best_ctx
 
 
-def _model_ctx_from_entry(m: dict) -> Optional[int]:
-    """Extract a positive context window from one /models catalog entry.
+def _positive_int(value: object) -> Optional[int]:
+    try:
+        parsed = int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed > 0 else None
 
-    Checks the common top-level fields first, then a nested meta/model_extra
-    object. Returns None when no positive window is reported.
-    """
+
+def _ctx_size_from_llama_status(status: object) -> Optional[int]:
+    """Serving ``--ctx-size`` from llama.cpp router ``status.args`` (not train max)."""
+    if not isinstance(status, dict):
+        return None
+    args = status.get("args")
+    if not isinstance(args, list):
+        return None
+    for index, item in enumerate(args):
+        token = str(item or "")
+        if token in {"--ctx-size", "-c"} and index + 1 < len(args):
+            return _positive_int(args[index + 1])
+        if token.startswith("--ctx-size="):
+            return _positive_int(token.split("=", 1)[1])
+        if token.startswith("-c=") and len(token) > 3:
+            return _positive_int(token[3:])
+    return None
+
+
+def _model_ctx_from_entry(m: dict) -> Optional[int]:
+    """Context window from a /models entry; prefer serving n_ctx / --ctx-size."""
     if not isinstance(m, dict):
         return None
+
+    meta = m.get("meta") or m.get("model_extra") or {}
+    if isinstance(meta, dict):
+        for field in ("n_ctx", "max_model_len"):
+            serving = _positive_int(meta.get(field))
+            if serving:
+                return serving
+
+    serving = _ctx_size_from_llama_status(m.get("status"))
+    if serving:
+        return serving
+
     for field in (
         "context_length",
         "context_window",
@@ -352,16 +398,15 @@ def _model_ctx_from_entry(m: dict) -> Optional[int]:
         "max_context_length",
         "max_seq_len",
     ):
-        val = m.get(field)
-        if val and isinstance(val, (int, float)) and val > 0:
-            return int(val)
-    meta = m.get("meta") or m.get("model_extra") or {}
+        top = _positive_int(m.get(field))
+        if top:
+            return top
+
     if isinstance(meta, dict):
-        # n_ctx is the actual serving context (set via -c flag in llama.cpp)
-        for field in ("n_ctx", "context_length", "context_window", "max_model_len"):
-            val = meta.get(field)
-            if val and isinstance(val, (int, float)) and val > 0:
-                return int(val)
+        for field in ("context_length", "context_window"):
+            nested = _positive_int(meta.get(field))
+            if nested:
+                return nested
     return None
 
 
