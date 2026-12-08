@@ -1464,6 +1464,23 @@ def _stream_set(session_id: str, **fields) -> None:
     rec.update(fields)
 
 
+def _claim_preparing_stream(
+    session_id: str, *, query: str, mode: str, is_research: bool = False,
+) -> None:
+    """Mark streaming before slow prep so the stale-local watchdog stays armed."""
+    _active_streams[session_id] = {
+        "status": "streaming", "partial": "", "query": query,
+        "is_research": is_research, "mode": mode, "phase": "preparing",
+    }
+
+
+def _release_preparing_stream(session_id: str) -> None:
+    """Drop a prep-time claim that never transferred to the SSE generator."""
+    rec = _active_streams.get(session_id)
+    if rec is not None and rec.get("phase") == "preparing":
+        _active_streams.pop(session_id, None)
+
+
 def _message_plain_text(content: Any) -> str:
     if isinstance(content, list):
         parts: List[str] = []
@@ -3165,16 +3182,25 @@ def setup_chat_routes(
         # the session's provider credentials. History shaping below and the
         # compact runtime both reuse this exact object, so the turn neither
         # probes twice nor mixes the legacy untyped lookup into it.
+        # Claim before prep so stale-local watchdog sees streaming during compaction.
+        _claim_preparing_stream(
+            session, query=message, mode=chat_mode or "chat",
+            is_research=bool(do_research),
+        )
         _compact_context_resolution = None
         if _compact_preview_turn:
             from src.agent_runtime.context_resolution import resolve_effective_context
-            _compact_context_resolution = await resolve_effective_context(
-                sess.endpoint_url, sess.model, headers=sess.headers,
-                client_runtime_context=client_runtime_context,
-            )
+            try:
+                _compact_context_resolution = await resolve_effective_context(
+                    sess.endpoint_url, sess.model, headers=sess.headers,
+                    client_runtime_context=client_runtime_context,
+                )
+            except BaseException:
+                _release_preparing_stream(session)
+                raise
 
         # Build shared context (stream path uses enhanced_message for context preface)
-        ctx = await build_chat_context(
+        _chat_ctx_coro = build_chat_context(
             sess, request, chat_handler, chat_processor,
             message=message,
             session_id=session,
@@ -3210,6 +3236,11 @@ def setup_chat_routes(
             interaction_mode=chat_mode,
             auto_escalated=auto_escalated,
         )
+        try:
+            ctx = await _chat_ctx_coro
+        except BaseException:
+            _release_preparing_stream(session)
+            raise
         if is_internal_tool_request(request):
             _append_internal_chat_context(ctx, message)
 
@@ -4039,8 +4070,12 @@ def setup_chat_routes(
             research_sources = None
             web_sources = ctx.web_sources
 
-            # Register active stream for partial-save safety net
-            _active_streams[session] = {"status": "streaming", "partial": "", "query": message, "is_research": effective_do_research, "mode": _effective_mode}
+            # Take ownership of the prep-time claim (phase=running).
+            _active_streams[session] = {
+                "status": "streaming", "partial": "", "query": message,
+                "is_research": effective_do_research, "mode": _effective_mode,
+                "phase": "running",
+            }
             if not tool_approval_continuation:
                 yield f"data: {json.dumps({'type': 'turn_mode', 'mode': _effective_mode, 'auto_escalated': auto_escalated})}\n\n"
 
