@@ -3204,6 +3204,27 @@ def setup_chat_routes(
                 if _wake_url:
                     _set_stream_phase(session, "waking")
                     _jarvis_wake_info = await ensure_llm_awake(_wake_url)
+                    if _jarvis_wake_info.get("skipped") == "lease_held":
+                        _release_preparing_stream(session)
+                        _lease_msg = (
+                            _jarvis_wake_info.get("message")
+                            or "GPU is leased"
+                        )
+
+                        async def _lease_blocked_stream():
+                            yield (
+                                "event: error\n"
+                                f"data: {json.dumps({'error': _lease_msg, 'status': 503})}\n\n"
+                            )
+
+                        return StreamingResponse(
+                            _lease_blocked_stream(),
+                            media_type="text/event-stream",
+                            headers={
+                                "Cache-Control": "no-cache, no-transform",
+                                "X-Accel-Buffering": "no",
+                            },
+                        )
                     _set_stream_phase(session, "preparing")
         except Exception as _wake_exc:
             logger.warning("JARVIS on-demand wake skipped: %s", _wake_exc)

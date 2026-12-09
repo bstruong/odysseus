@@ -3135,10 +3135,17 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
             if wake_enabled() and is_wakeable_llm_url(target_url):
                 yield f'data: {json.dumps({"type": "waking_model", "message": "Waking model…"})}\n\n'
                 wake_info = await ensure_llm_awake(target_url)
+                if wake_info.get("skipped") == "lease_held":
+                    _lease_msg = wake_info.get("message") or "GPU is leased"
+                    yield f'event: error\ndata: {json.dumps({"error": _lease_msg, "status": 503})}\n\n'
+                    return
                 if wake_info.get("woke") or not _is_host_dead(target_url):
                     yield f'data: {json.dumps({"type": "model_ready", "message": "Model ready", "waited_s": wake_info.get("waited_s") or 0})}\n\n'
                 else:
-                    yield f'event: error\ndata: {json.dumps({"error": f"Upstream {_host_key(target_url)} unreachable (cooldown active)", "status": 503})}\n\n'
+                    _fail = wake_info.get("message") or (
+                        f"Upstream {_host_key(target_url)} unreachable (cooldown active)"
+                    )
+                    yield f'event: error\ndata: {json.dumps({"error": _fail, "status": 503})}\n\n'
                     return
             else:
                 yield f'event: error\ndata: {json.dumps({"error": f"Upstream {_host_key(target_url)} unreachable (cooldown active)", "status": 503})}\n\n'
