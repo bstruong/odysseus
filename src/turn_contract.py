@@ -109,8 +109,12 @@ _FAMILY_WORDS = {
     "calendar": r"\b(?:calendar|calender|events?|appointments?|meetings?|agenda)\b",
     "notes": r"\b(?:notes?|checklists?|groceries|remind\s+me)\b",
     "tasks": r"\b(?:tasks?|todos?|schedul(?:ed|d)\s+jobs?|automations?)\b",
-    "skills": r"\bskills?\b",
-    "memory": r"\b(?:memory|memories|memores|remember|forget|past\s+chats?|previous\s+conversations?)\b",
+    # Do not treat brand tokens such as "G.Skill" as the Skills product.
+    "skills": r"(?<![\w.])skills?(?![\w])",
+    # Hardware BOM lines often end with the category noun "Memory" (RAM).
+    # Keep product-memory cues (memories/remember/forget/past chats); bare
+    # singular "memory" alone is not enough — require a personal/store cue.
+    "memory": r"\b(?:memories|memores|remember|forget|past\s+chats?|previous\s+conversations?)\b|(?<![\w.-])(?:my|our|the|saved|stored)\s+memory\b|\bmemory\s+(?:please|pls|plz)\b|\bstored\s+in\s+memory\b|\bin\s+memory\s+for\s+(?:me|us)\b",
     "documents": r"\b(?:documents?|documets?|docs?|editor)\b",
     "email": r"\b(?:emails?|inbox|mailbox|mail|spam)\b",
     "search_browser": r"\b(?:search\s+(?:the\s+)?web|web|online|browse|browser|websites?|sites?|news|weather|youtube|arxiv|hugging\s*face)\b|https?://|\b\w+\.(?:com|org|net|io)\b",
@@ -2977,12 +2981,33 @@ def _natural_safe_inventory_operation(message: str, maximum: int | None = None) 
         family = "documents"
     elif re.search(r"\bnotes?\b", positive, re.I):
         family = "notes"
-    elif re.search(r"\b(?:memory|memories|mems)\b", positive, re.I):
+    elif (
+        re.search(r"\b(?:memories|mems|memores)\b", positive, re.I)
+        or re.search(
+            r"\b(?:my|our|the|saved|stored)\s+memory\b"
+            r"|\bmemory\s+(?:please|pls|plz)\b"
+            r"|\bstored\s+in\s+memory\b"
+            r"|\bin\s+memory\s+for\s+(?:me|us)\b"
+            r"|\bwhat\s+(?:have|do)\s+(?:you|u)\b[^?!.]{0,80}\bremember\b",
+            positive,
+            re.I,
+        )
+    ):
+        # Bare singular "Memory" is a common PC-part category noun
+        # ("DDR3-1600 CL9 Memory") and must not seal manage_memory just
+        # because the paste also says "parts list".
         family = "memory"
     elif re.search(r"\b(?:my|our)\s+noes\b", positive, re.I):
         # High-confidence typo repair, not every use of the ordinary word.
         family = "notes"
     if not family or not read_signal:
+        return None
+    if family == "memory" and re.search(
+        r"\b(?:\d+\s*GB|DDR\d|DIMM|SO-?DIMM|CL\d+)\b[^.\n]{0,48}\bMemory\b"
+        r"|\bMemory\b[^.\n]{0,48}\b(?:\d+\s*GB|DDR\d|DIMM|RAM)\b",
+        positive,
+        re.I,
+    ):
         return None
 
     # Do not collapse a genuine cross-family request into one inventory.
@@ -3877,12 +3902,32 @@ def required_read_operation_for_request(message: str, history: Iterable = ()) ->
             "manage_documents", {"action": "list"}, inline_maximum,
         )
     if (
-        re.search(r"\b(?:saved\s+)?memor(?:y|ies|es)\b", text, re.I)
+        # Singular "memory" is ambiguous with hardware BOM lines such as
+        # "16 GB ... Memory" next to ordinary English "parts list" / "show".
+        # Require a personal/store cue for singular forms; plural memories
+        # (and the common "memores" typo) remain inventory requests.
+        (
+            re.search(r"\b(?:saved\s+)?memor(?:ies|es)\b", text, re.I)
+            or re.search(
+                r"\b(?:my|our|the|saved|stored)\s+memory\b"
+                r"|\bmemory\s+(?:please|pls|plz)\b"
+                r"|\bstored\s+in\s+memory\b"
+                r"|\bin\s+memory\s+for\s+(?:me|us)\b",
+                text,
+                re.I,
+            )
+        )
         and re.search(r"\b(?:pull\s+up|peek|list|show|saved)\b", text, re.I)
         and not re.search(r"\b(?:add|edit|change|delete|forget)\b", text, re.I)
         and not re.search(
             r"\b(?:never|without)\s+(?:(?:using|relying\s+on)\s+)?(?:my\s+)?memory\b|"
             r"\bdo\s+not\s+(?:use|rely\s+on)\s+(?:my\s+)?memory\b",
+            text,
+            re.I,
+        )
+        and not re.search(
+            r"\b(?:\d+\s*GB|DDR\d|DIMM|SO-?DIMM|CL\d+)\b[^.\n]{0,48}\bMemory\b"
+            r"|\bMemory\b[^.\n]{0,48}\b(?:\d+\s*GB|DDR\d|DIMM|RAM)\b",
             text,
             re.I,
         )

@@ -763,3 +763,37 @@ def test_bounded_calendar_inventory_preserves_dates_and_query():
             "query": "fixture-marker",
         },
     )
+
+
+_LIVE_PC_PARTS_LIST = """My PC parts list:
+
+Montech AIR 903 MAX, E-ATX Mid Tower Case, High Airflow, 3x 140mm ARGB PWM & 1x 140mm PWM Fans Pre-installed, Tempered Glass Side Panel, Mesh Front, TYPE-C, Support 4090 GPUs, White
+be quiet! Dark Rock 3 67.8 CFM Fluid Dynamic Bearing CPU Cooler
+MSI Z97 PC MATE ATX LGA1150 Motherboard
+G.Skill Ares 16 GB (2 x 8 GB) DDR3-1600 CL9 Memory x2
+Seagate BarraCuda 1 TB 3.5" 7200 RPM Internal Hard Drive (Archive/Storage)
+Samsung 850 Evo 120 GB 2.5" Solid State Drive (OS)
+Samsung 870 Qvo 2 TB 2.5" Solid State Drive (Gaming)
+EVGA SuperNOVA 750 G2 750 W 80+ Gold Certified Fully Modular ATX Power Supply
+ASUS Dual Radeon RX 7600 EVO OC Edition 8GB GDDR6 (PCIe 4.0, 8 GB GDDR6, HDMI 2.1, DisplayPort 1.4a, 2.5-Slot Design, Axial-tech Fans, GPU Tweak III)
+TP-Link WiFi 6E Intel AX210 AXE5400 PCIe WiFi Card for PC Archer TXE75E, Tri Band Wireless Adapter for Desktop PC w/ Magnetic Base Dual Antenna, Bluetooth 5.3 (USB Port), WPA3, MU-MIMO, OFDMA, 802.11ax
+MSI - Optix 30" LED Ultra Wide Curved WFHD FreeSync Monitor (DisplayPort, HDMI) - Black"""
+
+
+@pytest.mark.parametrize("message", [
+    _LIVE_PC_PARTS_LIST,
+    _LIVE_PC_PARTS_LIST + "\n\nreview my build",
+    _LIVE_PC_PARTS_LIST + "\n\nsanity check this build",
+    "Please review my PC parts list and sanity check this build:\n" + _LIVE_PC_PARTS_LIST,
+])
+def test_pc_parts_list_paste_does_not_seal_manage_memory(message):
+    """Hardware BOM 'Memory' + 'parts list' must not require read_private."""
+    assert required_read_operation_for_request(message) is None
+    assert "memory" not in requested_capabilities(message)
+    assert "skills" not in requested_capabilities(message)
+
+
+def test_gskill_brand_token_is_not_skills_family():
+    assert "skills" not in requested_capabilities(
+        "Is G.Skill Ares DDR3-1600 a good kit for this board?"
+    )
