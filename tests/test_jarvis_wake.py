@@ -50,7 +50,11 @@ async def test_ensure_llm_awake_already_up(monkeypatch):
     async def ok(url, timeout=2.0):
         return True
 
+    async def free():
+        return None, None
+
     monkeypatch.setattr(jw, "probe_llm_reachable", ok)
+    monkeypatch.setattr(jw, "_active_lease_holder", free)
     scaled = {"n": 0}
 
     async def boom(replicas):
@@ -64,6 +68,50 @@ async def test_ensure_llm_awake_already_up(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_ensure_llm_awake_refuses_already_up_when_lease_held(monkeypatch):
+    """Brian: no GPU sharing while alpha/friday evals hold the lease."""
+    monkeypatch.setenv("JARVIS_WAKE_ENABLED", "1")
+    monkeypatch.setenv("JARVIS_WAKE_HOST_SUBSTR", "jarvis")
+
+    async def up(url, timeout=2.0):
+        return True
+
+    async def held():
+        return "alpha-campaign", None
+
+    scaled = {"n": 0}
+    probed = {"n": 0}
+
+    async def scale(replicas):
+        scaled["n"] += 1
+
+    async def probe(url, timeout=2.0):
+        probed["n"] += 1
+        return await up(url, timeout=timeout)
+
+    statuses = []
+
+    async def on_status(msg):
+        statuses.append(msg)
+
+    monkeypatch.setattr(jw, "probe_llm_reachable", probe)
+    monkeypatch.setattr(jw, "_active_lease_holder", held)
+    monkeypatch.setattr(jw, "_scale_deployment", scale)
+
+    out = await jw.ensure_llm_awake(
+        "http://jarvis.jarvis.svc.cluster.local:8080/v1",
+        on_status=on_status,
+    )
+    assert out["woke"] is False
+    assert out["skipped"] == "lease_held"
+    assert out["holder"] == "alpha-campaign"
+    assert out["message"] == "GPU is leased by alpha-campaign"
+    assert scaled["n"] == 0
+    assert probed["n"] == 0  # lease check must run before already_up
+    assert any("leased by alpha-campaign" in s for s in statuses)
+
+
+@pytest.mark.asyncio
 async def test_ensure_llm_awake_refuses_when_lease_held(monkeypatch):
     monkeypatch.setenv("JARVIS_WAKE_ENABLED", "1")
     monkeypatch.setenv("JARVIS_WAKE_HOST_SUBSTR", "jarvis")
@@ -72,7 +120,7 @@ async def test_ensure_llm_awake_refuses_when_lease_held(monkeypatch):
         return False
 
     async def held():
-        return "alpha-campaign", None
+        return "friday-campaign", None
 
     scaled = {"n": 0}
 
@@ -94,10 +142,10 @@ async def test_ensure_llm_awake_refuses_when_lease_held(monkeypatch):
     )
     assert out["woke"] is False
     assert out["skipped"] == "lease_held"
-    assert out["holder"] == "alpha-campaign"
-    assert out["message"] == "GPU is leased by alpha-campaign"
+    assert out["holder"] == "friday-campaign"
+    assert out["message"] == "GPU is leased by friday-campaign"
     assert scaled["n"] == 0
-    assert any("leased by alpha-campaign" in s for s in statuses)
+    assert any("leased by friday-campaign" in s for s in statuses)
 
 
 @pytest.mark.asyncio

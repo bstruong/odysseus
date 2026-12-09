@@ -6,9 +6,10 @@ dead-host cooldown. This module scales the JARVIS Deployment to 1 (no GPU
 lease — idle-sleep still reclaims after idle), waits for OpenAI-compatible
 health, and clears Odysseus's dead-host cooldown.
 
-Before scaling, it GETs ``lease/jarvis-gpu``. If a campaign/eval holds an
-unexpired lease, wake is refused with a clear user message — chat does not
-steal the GPU.
+It GETs ``lease/jarvis-gpu`` before using JARVIS (whether already up or
+needing a scale-up). If any campaign/eval holds an unexpired lease
+(``alpha-campaign``, ``friday-campaign``, etc.), chat is refused with a
+clear user message — interactive traffic must not share the GPU.
 
 Opt-in via JARVIS_WAKE_ENABLED=1 plus a ServiceAccount that can get the
 named Lease and patch deployments/scale in the JARVIS namespace
@@ -229,7 +230,8 @@ async def ensure_llm_awake(
 
     Returns ``{"woke": bool, "waited_s": float, "skipped": str|None,
     "message": str|None, "holder": str|None}``.
-    Does not acquire a GPU lease — chat traffic warms idle-sleep metrics.
+    Does not acquire a GPU lease — when the lease is free, chat traffic
+    warms idle-sleep metrics. Any unexpired holder blocks chat entirely.
     """
     result: Dict[str, Any] = {
         "woke": False,
@@ -245,6 +247,28 @@ async def ensure_llm_awake(
         result["skipped"] = "not_wakeable_url"
         return result
 
+    async def _status(msg: str) -> None:
+        if on_status is None:
+            return
+        maybe = on_status(msg)
+        if hasattr(maybe, "__await__"):
+            await maybe
+
+    # Exclusive GPU: refuse chat while any campaign/eval holds the lease,
+    # even when JARVIS is already awake (do not share inference).
+    holder, lease_err = await _active_lease_holder()
+    if holder:
+        msg = lease_holder_message(holder)
+        logger.info("JARVIS wake: refused — %s", msg)
+        result["skipped"] = "lease_held"
+        result["holder"] = holder
+        result["message"] = msg
+        await _status(msg)
+        return result
+    if lease_err:
+        # Soft-fail: proceed if lease cannot be read (RBAC rollout gap).
+        logger.warning("JARVIS wake: proceeding without lease check (%s)", lease_err)
+
     # Always clear a stale cooldown before probing so a previous cold miss
     # does not short-circuit recovery after we bring the Service back.
     try:
@@ -256,27 +280,6 @@ async def ensure_llm_awake(
     if await probe_llm_reachable(endpoint_url):
         result["skipped"] = "already_up"
         return result
-
-    async def _status(msg: str) -> None:
-        if on_status is None:
-            return
-        maybe = on_status(msg)
-        if hasattr(maybe, "__await__"):
-            await maybe
-
-    # Refuse to scale over an active campaign/eval lease.
-    holder, lease_err = await _active_lease_holder()
-    if holder:
-        msg = lease_holder_message(holder)
-        logger.info("JARVIS wake: refused — %s", msg)
-        result["skipped"] = "lease_held"
-        result["holder"] = holder
-        result["message"] = msg
-        await _status(msg)
-        return result
-    if lease_err:
-        # Soft-fail: proceed with wake if lease cannot be read (rollout gap).
-        logger.warning("JARVIS wake: proceeding without lease check (%s)", lease_err)
 
     await _status("Waking model…")
     t0 = time.time()
