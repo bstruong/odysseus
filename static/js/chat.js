@@ -4320,10 +4320,24 @@ import { invalidateSettings } from './appConfig.js';
                 if (spinner && spinner.element) spinner.destroy();
                 break;
               }
-              if (json.delta || json.type === 'final_response' || json.type === 'agent_prep' || json.type === 'tool_approval_resolved' || json.type === 'generated_image' || json.type === 'tool_start' || json.type === 'tool_output' || json.type === 'tool_progress' || json.type === 'editor_progress' || json.type === 'agent_step' || json.type === 'loop_breaker_triggered' || json.type === 'intent_nudge_exhausted' || json.type === 'doc_stream_open' || json.type === 'doc_stream_delta' || json.type === 'research_progress' || json.type === 'turn_mode' || json.type === 'compacted' || json.type === 'context_trimmed' || json.type === 'model_info' || json.type === 'memories_used' || json.type === 'user_message_saved') {
+              if (json.delta || json.type === 'final_response' || json.type === 'agent_prep' || json.type === 'tool_approval_resolved' || json.type === 'generated_image' || json.type === 'tool_start' || json.type === 'tool_output' || json.type === 'tool_progress' || json.type === 'editor_progress' || json.type === 'agent_step' || json.type === 'loop_breaker_triggered' || json.type === 'intent_nudge_exhausted' || json.type === 'doc_stream_open' || json.type === 'doc_stream_delta' || json.type === 'research_progress' || json.type === 'turn_mode' || json.type === 'compacted' || json.type === 'context_trimmed' || json.type === 'model_info' || json.type === 'memories_used' || json.type === 'user_message_saved' || json.type === 'waking_model' || json.type === 'model_ready') {
                 clearResponseTimeout();
                 clearProcessingProbe();
                 clearFirstTokenWaitTimers();
+              }
+              if (json.type === 'waking_model') {
+                if (!_isBg) {
+                  const wakeMsg = String(json.message || 'Waking model…');
+                  if (spinner && spinner.element) spinner.updateMessage(wakeMsg);
+                  else _replaceThinkingSpinner(wakeMsg);
+                }
+                continue;
+              }
+              if (json.type === 'model_ready') {
+                if (!_isBg && spinner && spinner.element) {
+                  spinner.updateMessage(String(json.message || 'Model ready'));
+                }
+                continue;
               }
               if (json.type === 'generated_image') {
                 _rememberGeneratedImage(json);
