@@ -3150,6 +3150,12 @@ import { invalidateSettings } from './appConfig.js';
       });
       _sendPerf.mark('chat_stream_headers');
       _sendPerf.report('headers_received');
+      // Headers mean the server finished prep (compact/build) and the SSE
+      // body is live. Clear the wall-clock send timeout here: long local
+      // prep (cold model load + compaction) can consume most of the budget
+      // before any delta, and mid-stream liveness is handled by the stall /
+      // stale-local watchdogs instead.
+      clearResponseTimeout();
       
       if (!res.ok) {
         clearResponseTimeout();
@@ -4314,7 +4320,7 @@ import { invalidateSettings } from './appConfig.js';
                 if (spinner && spinner.element) spinner.destroy();
                 break;
               }
-              if (json.delta || json.type === 'final_response' || json.type === 'agent_prep' || json.type === 'tool_approval_resolved' || json.type === 'generated_image' || json.type === 'tool_start' || json.type === 'tool_output' || json.type === 'tool_progress' || json.type === 'editor_progress' || json.type === 'agent_step' || json.type === 'loop_breaker_triggered' || json.type === 'intent_nudge_exhausted' || json.type === 'doc_stream_open' || json.type === 'doc_stream_delta' || json.type === 'research_progress') {
+              if (json.delta || json.type === 'final_response' || json.type === 'agent_prep' || json.type === 'tool_approval_resolved' || json.type === 'generated_image' || json.type === 'tool_start' || json.type === 'tool_output' || json.type === 'tool_progress' || json.type === 'editor_progress' || json.type === 'agent_step' || json.type === 'loop_breaker_triggered' || json.type === 'intent_nudge_exhausted' || json.type === 'doc_stream_open' || json.type === 'doc_stream_delta' || json.type === 'research_progress' || json.type === 'turn_mode' || json.type === 'compacted' || json.type === 'context_trimmed' || json.type === 'model_info' || json.type === 'memories_used' || json.type === 'user_message_saved') {
                 clearResponseTimeout();
                 clearProcessingProbe();
                 clearFirstTokenWaitTimers();
