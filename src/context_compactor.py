@@ -10,7 +10,12 @@ import logging
 import re
 from typing import Any, Dict, List, Optional
 
-from src.model_context import estimate_text_tokens, get_context_length, estimate_tokens
+from src.model_context import (
+    estimate_text_tokens,
+    get_context_length,
+    estimate_tokens,
+    is_local_endpoint,
+)
 from src.llm_core import llm_call_async
 from src.endpoint_resolver import resolve_endpoint
 from src.utility_effort import effort_for_call
@@ -18,6 +23,19 @@ from src.settings import get_setting
 from core.models import ChatMessage
 
 logger = logging.getLogger(__name__)
+
+# Hosted APIs return summaries quickly; local sleepy-warm routers may still be
+# loading a GGUF when compaction runs, so give them a longer read budget.
+_COMPACT_TIMEOUT_REMOTE_S = 30
+_COMPACT_TIMEOUT_LOCAL_S = 90
+
+
+def _compaction_timeout_s(endpoint_url: str) -> int:
+    return (
+        _COMPACT_TIMEOUT_LOCAL_S
+        if is_local_endpoint(endpoint_url or "")
+        else _COMPACT_TIMEOUT_REMOTE_S
+    )
 
 
 def _content_as_text(content: Any) -> str:
@@ -740,7 +758,7 @@ async def maybe_compact(
             temperature=0.2,
             max_tokens=SUMMARY_MAX_TOKENS,
             headers=compact_headers,
-            timeout=30,
+            timeout=_compaction_timeout_s(compact_url),
             reasoning_effort=effort_for_call(compact_url, compact_model, owner, session),
         )
     except Exception as e:
