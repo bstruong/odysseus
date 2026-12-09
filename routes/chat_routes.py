@@ -1709,7 +1709,16 @@ def _is_contextual_browser_followup(message: str, sess) -> bool:
         or _BROWSER_STATE_FOLLOWUP_RE.search(message)
     ):
         return False
-    return bool(_RECENT_BROWSER_CONTEXT_RE.search(_recent_session_text(sess, limit=12, max_chars=4000)))
+    typed_browser = _has_recent_private_browser_success(sess)
+    if typed_browser:
+        return True
+    # Prose-only "browser" mentions are enough for explicit page/state
+    # follow-ups, but not for generic web follow-ups like "tell me more".
+    if not _BROWSER_STATE_FOLLOWUP_RE.search(message):
+        return False
+    return bool(_RECENT_BROWSER_CONTEXT_RE.search(
+        _recent_session_text(sess, limit=12, max_chars=4000)
+    ))
 
 
 def _resolve_request_workspace(request, raw_value) -> tuple:
