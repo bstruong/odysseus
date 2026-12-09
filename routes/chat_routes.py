@@ -1466,18 +1466,25 @@ def _stream_set(session_id: str, **fields) -> None:
 
 def _claim_preparing_stream(
     session_id: str, *, query: str, mode: str, is_research: bool = False,
+    phase: str = "preparing",
 ) -> None:
     """Mark streaming before slow prep so the stale-local watchdog stays armed."""
     _active_streams[session_id] = {
         "status": "streaming", "partial": "", "query": query,
-        "is_research": is_research, "mode": mode, "phase": "preparing",
+        "is_research": is_research, "mode": mode, "phase": phase,
     }
+
+
+def _set_stream_phase(session_id: str, phase: str) -> None:
+    rec = _active_streams.get(session_id)
+    if rec is not None:
+        rec["phase"] = phase
 
 
 def _release_preparing_stream(session_id: str) -> None:
     """Drop a prep-time claim that never transferred to the SSE generator."""
     rec = _active_streams.get(session_id)
-    if rec is not None and rec.get("phase") == "preparing":
+    if rec is not None and rec.get("phase") in {"preparing", "waking"}:
         _active_streams.pop(session_id, None)
 
 
@@ -3187,6 +3194,20 @@ def setup_chat_routes(
             session, query=message, mode=chat_mode or "chat",
             is_research=bool(do_research),
         )
+        # Sleepy-warm JARVIS: scale 0→1 before compaction/LLM so cold chat
+        # does not die on connection refused / dead-host cooldown.
+        _jarvis_wake_info: dict = {"woke": False, "waited_s": 0.0}
+        try:
+            from src.jarvis_wake import ensure_llm_awake, wake_enabled
+            if wake_enabled():
+                _wake_url = (getattr(sess, "endpoint_url", "") or "").strip()
+                if _wake_url:
+                    _set_stream_phase(session, "waking")
+                    _jarvis_wake_info = await ensure_llm_awake(_wake_url)
+                    _set_stream_phase(session, "preparing")
+        except Exception as _wake_exc:
+            logger.warning("JARVIS on-demand wake skipped: %s", _wake_exc)
+            _set_stream_phase(session, "preparing")
         _compact_context_resolution = None
         if _compact_preview_turn:
             from src.agent_runtime.context_resolution import resolve_effective_context
@@ -4076,6 +4097,25 @@ def setup_chat_routes(
                 "is_research": effective_do_research, "mode": _effective_mode,
                 "phase": "running",
             }
+            if _jarvis_wake_info.get("woke"):
+                yield (
+                    "data: "
+                    + json.dumps({
+                        "type": "waking_model",
+                        "message": "Waking model…",
+                        "waited_s": _jarvis_wake_info.get("waited_s") or 0,
+                    })
+                    + "\n\n"
+                )
+                yield (
+                    "data: "
+                    + json.dumps({
+                        "type": "model_ready",
+                        "message": "Model ready",
+                        "waited_s": _jarvis_wake_info.get("waited_s") or 0,
+                    })
+                    + "\n\n"
+                )
             if not tool_approval_continuation:
                 yield f"data: {json.dumps({'type': 'turn_mode', 'mode': _effective_mode, 'auto_escalated': auto_escalated})}\n\n"
 

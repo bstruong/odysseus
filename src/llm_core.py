@@ -3128,8 +3128,24 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
     stream_timeout = _stream_timeout(timeout)
 
     if _is_host_dead(target_url):
-        yield f'event: error\ndata: {json.dumps({"error": f"Upstream {_host_key(target_url)} unreachable (cooldown active)", "status": 503})}\n\n'
-        return
+        # Sleepy-warm recovery: clear cooldown by waking JARVIS once instead of
+        # immediately failing the stream with a 503 the user cannot recover from.
+        try:
+            from src.jarvis_wake import ensure_llm_awake, wake_enabled, is_wakeable_llm_url
+            if wake_enabled() and is_wakeable_llm_url(target_url):
+                yield f'data: {json.dumps({"type": "waking_model", "message": "Waking model…"})}\n\n'
+                wake_info = await ensure_llm_awake(target_url)
+                if wake_info.get("woke") or not _is_host_dead(target_url):
+                    yield f'data: {json.dumps({"type": "model_ready", "message": "Model ready", "waited_s": wake_info.get("waited_s") or 0})}\n\n'
+                else:
+                    yield f'event: error\ndata: {json.dumps({"error": f"Upstream {_host_key(target_url)} unreachable (cooldown active)", "status": 503})}\n\n'
+                    return
+            else:
+                yield f'event: error\ndata: {json.dumps({"error": f"Upstream {_host_key(target_url)} unreachable (cooldown active)", "status": 503})}\n\n'
+                return
+        except Exception:
+            yield f'event: error\ndata: {json.dumps({"error": f"Upstream {_host_key(target_url)} unreachable (cooldown active)", "status": 503})}\n\n'
+            return
     note_model_activity(target_url, model)
     degenerate_guard = _DegenerateStreamGuard(model)
 
