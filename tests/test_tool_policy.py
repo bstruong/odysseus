@@ -667,6 +667,63 @@ def test_web_disabled_request_returns_feedback_without_calling_model(monkeypatch
         "type": "final_response",
         "content": "Web access is disabled for this turn. Enable web search and resend the request.",
     }]
+
+
+def test_web_enabled_private_browser_contract_does_not_false_disable(monkeypatch):
+    """Web toggle on + search_browser contract narrowed to private_browser.
+
+    Reproduces the EndeavourOS 'Tell me more' failure: turn_contract omits
+    web_search/web_fetch while still advertising the web domain, which used to
+    force-disable public web tools and short-circuit despite an enabled toggle.
+    """
+    from src.tool_policy import build_effective_tool_policy
+    from src.tool_schemas import FUNCTION_TOOL_SCHEMAS
+    from src.turn_contract import resolve_turn_contract
+
+    _patch_loop_basics(monkeypatch)
+    model_calls = []
+
+    async def _fake_stream(*args, **kwargs):
+        model_calls.append((args, kwargs))
+        yield _delta_chunk("EndeavourOS is an Arch-based distro.")
+        yield "data: [DONE]\n\n"
+
+    monkeypatch.setattr(al, "stream_llm_with_fallback", _fake_stream, raising=False)
+
+    msg = "Tell me more about EndeavourOS"
+    schemas = [s for s in FUNCTION_TOOL_SCHEMAS if s["function"]["name"] != "host_shell"]
+    policy = build_effective_tool_policy(disabled_tools=set(), last_user_message=msg)
+    contract = resolve_turn_contract(
+        capabilities=frozenset({"search_browser"}),
+        schemas=schemas,
+        policy=policy,
+        required_tools={"private_browser"},
+        required_capabilities=frozenset({"search_browser"}),
+        selected_tools=frozenset({"private_browser"}),
+        message=msg,
+        history=[],
+    )
+    assert contract.permits("private_browser")
+    assert not contract.permits("web_search")
+    assert not contract.permits("web_fetch")
+
+    chunks = _collect(
+        al.stream_agent_loop(
+            "https://api.openai.com/v1",
+            "gpt-test",
+            [{"role": "user", "content": msg}],
+            max_rounds=1,
+            disabled_tools=set(),
+            turn_contract=contract,
+            forced_tools=set(contract.offered),
+        )
+    )
+
+    assert model_calls, "enabled web toggle must still reach the model"
+    assert not any(
+        "Web access is disabled" in (event.get("content") or "")
+        for event in _events(chunks)
+    )
     assert chunks[-1] == "data: [DONE]\n\n"
 
 

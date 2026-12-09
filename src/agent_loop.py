@@ -21650,6 +21650,11 @@ async def stream_agent_loop(
         turn_contract is not None
         and not turn_contract.permits("web_search")
         and not turn_contract.permits("web_fetch")
+        # A compact contract may omit search/fetch because routing selected
+        # private_browser (or another subset). That is not an explicit
+        # user/toggle denial — only treat it as no-web when the caller
+        # already disabled the public web tools for this turn.
+        and WEB_TOOL_NAMES.issubset(_caller_disabled_tools)
     ):
         _explicit_no_web_lookup = True
     _contextual_public_web_followup = _looks_like_contextual_public_web_followup(

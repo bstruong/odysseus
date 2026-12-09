@@ -285,6 +285,39 @@ def test_contextual_browser_followup_recognizes_current_page_inspection():
     assert not _is_contextual_browser_followup("Show my notes.", session)
 
 
+def test_tell_me_more_with_browser_prose_is_not_browser_followup():
+    # Incidental "browser"/"browse" in assistant prose must not force a
+    # private_browser-only contract for a generic web follow-up.
+    session = type("Session", (), {"history": [
+        {"role": "user", "content": "I have the i5 and integrated graphics model"},
+        {"role": "assistant", "content": (
+            "Linux drivers for the Intel HD 4000 are cleaner than NVIDIA. "
+            "Browsing and watching video in a browser stay smooth enough."
+        )},
+    ]})()
+
+    assert not _is_contextual_browser_followup(
+        "Tell me more about EndeavourOS", session,
+    )
+
+
+def test_tell_me_more_after_typed_private_browser_remains_browser_followup():
+    session = type("Session", (), {"history": [
+        {"role": "user", "content": "Open endeavouros.com in the browser."},
+        {
+            "role": "assistant",
+            "content": "Opened the page.",
+            "metadata": {"tool_events": [{
+                "tool": "private_browser", "exit_code": 0, "error": False,
+            }]},
+        },
+    ]})()
+
+    assert _is_contextual_browser_followup(
+        "Tell me more about EndeavourOS", session,
+    )
+
+
 async def _clean_route_contract(monkeypatch, message, *, history=(), native=False):
     from routes import chat_routes
     from src import tool_security
